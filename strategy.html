@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BT 调度策略动态演示</title>
+<style>
+:root {
+  color-scheme: light;
+  --paper: #fbf4e9;
+  --surface: #fffaf2;
+  --ink: #272116;
+  --muted: #6b5847;
+  --line: #ddc9b2;
+  --terra: #a34429;
+  --terra-soft: #f5dece;
+  --olive: #43583d;
+  --olive-soft: #e1ead8;
+  --amber: #f3dfb1;
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); background: var(--paper); }
+button, select, input { font: inherit; }
+button, select { min-height: 42px; color: inherit; }
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--terra); outline-offset: 4px;
+}
+button:disabled { cursor: default; opacity: .48; }
+main { width: min(1380px, 100% - 72px); margin: 0 auto; padding: 38px 0 42px; }
+header { display: flex; justify-content: space-between; gap: 22px; align-items: end; }
+h1, h2 { margin: 0; font-family: SimSun, "Songti SC", serif; }
+h1 { font-size: clamp(38px, 5vw, 68px); font-weight: 700; line-height: 1.12; letter-spacing: -.047em; }
+p { margin: 0; }
+header p { margin-top: 10px; color: var(--muted); font-size: 14px; }
+.local { white-space: nowrap; color: var(--muted); font-size: 13px; padding-bottom: 3px; }
+.toolbar { margin-top: 26px; padding: 14px 0; border-block: 1px solid var(--line); display: flex;
+  flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.modes, .transport { display: flex; align-items: center; gap: 6px; }
+.modes { padding: 3px; background: #f1e3d2; border-radius: 7px; }
+.modes button { border: 0; border-radius: 4px; background: transparent; padding: 0 14px; white-space: nowrap; }
+.modes [aria-pressed=true] { background: var(--surface); font-weight: 700; box-shadow: 0 1px 4px #63421e22; }
+.transport button { border: 1px solid var(--line); border-radius: 5px; padding: 0 13px; background: var(--surface); }
+.transport #play { background: var(--terra); color: white; border-color: var(--terra); min-width: 78px; }
+.settings { display: flex; align-items: center; gap: 10px; flex: 1 1 330px; justify-content: end; }
+.settings label { font-size: 13px; white-space: nowrap; }
+.settings output { min-width: 34px; color: var(--terra); font-weight: 700; font-variant-numeric: tabular-nums; }
+.settings input { width: min(128px, 100%); min-width: 62px; accent-color: var(--terra); }
+.settings select { min-height: 36px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); padding: 0 6px; }
+.cursor { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; margin: 17px 0; }
+.cursor label { font-size: 13px; font-weight: 700; }
+.cursor input { width: 100%; margin: 0; accent-color: var(--terra); }
+.cursor output { min-width: 83px; text-align: right; color: var(--muted); font: 14px Consolas, monospace; }
+.panels { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+.panel { --team: var(--terra); --wash: var(--terra-soft); min-width: 0; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.panel.after { --team: var(--olive); --wash: var(--olive-soft); }
+.panel-head { background: var(--wash); min-height: 79px; padding: 15px 20px; display: flex; gap: 9px;
+  justify-content: space-between; align-items: center; }
+h2 { font-size: 29px; letter-spacing: -.04em; }
+.panel-head p { color: var(--muted); font-size: 13px; margin-top: 4px; }
+.headline-number { color: var(--team); font: 700 30px Consolas, monospace; white-space: nowrap; text-align: right; }
+.headline-number small { display: block; color: var(--muted); font: 11px "Microsoft YaHei", sans-serif; margin-top: 3px; }
+.panel-body { padding: 17px 20px 19px; }
+.diagram { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(64px, .55fr) minmax(125px, 1.06fr);
+  align-items: center; gap: 8px; min-height: 166px; }
+.nodes { display: grid; gap: 7px; min-width: 0; }
+.box { min-width: 0; min-height: 58px; padding: 8px; background: #fffdf7; border: 1px solid var(--line); border-radius: 6px; }
+.box.active { background: var(--wash); border-color: var(--team); }
+.box.dim { opacity: .57; }
+.node-title { display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: 12px; }
+.node-title b { white-space: nowrap; }
+.node-title span { color: var(--muted); white-space: nowrap; font-size: 10px; }
+.pieces { margin-top: 6px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; }
+.piece { display: grid; place-items: center; min-height: 18px; border: 1px solid #e0d4c6; border-radius: 3px;
+  background: #f6eee2; color: #776554; font: 11px Consolas, monospace; }
+.piece.has { color: var(--olive); background: var(--olive-soft); font-weight: bold; border-color: #a9b89b; }
+.piece.target { color: var(--ink); background: var(--amber); border-color: #967037; font-weight: bold; }
+.route { min-width: 0; text-align: center; color: var(--muted); }
+.route-label { display: block; color: var(--team); font: bold 11px Consolas, monospace; white-space: nowrap; }
+.line { display: block; height: 40px; position: relative; overflow: hidden; }
+.line::before { content: ""; position: absolute; left: 0; right: 0; top: 19px; border-top: 1px dashed #a78e74; }
+.packet { display: none; position: absolute; top: 14px; left: 0; height: 11px; width: 18px; background: var(--team); border-radius: 3px; }
+.packet.running { display: block; animation: to-peer var(--flight, 530ms) ease-out both; }
+.packet.back { animation-name: to-client; }
+.packet.rejected { background: #bd3720; }
+@keyframes to-peer { from { left: calc(100% - 18px); opacity: .25; } to { left: 0; opacity: 1; } }
+@keyframes to-client { from { left: 0; opacity: .25; } to { left: calc(100% - 18px); opacity: 1; } }
+.feedback { margin-top: 9px; min-height: 95px; padding: 11px 12px; border-radius: 5px;
+  background: var(--wash); display: flex; flex-direction: column; justify-content: center; }
+.feedback strong { font-size: 15px; }
+.feedback p { font-size: 13px; line-height: 1.48; margin-top: 5px; color: var(--muted); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.metric { border-top: 1px solid var(--line); padding-top: 7px; min-width: 0; }
+.metric b { font: bold 19px Consolas, monospace; }
+.metric span { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.peer-list { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.peer { display: flex; justify-content: space-between; align-items: center; background: #f5eee2; font-size: 11px;
+  padding: 4px 5px; border-radius: 3px; min-height: 24px; }
+.peer.allowed { background: var(--olive-soft); }
+.peer.probing { background: var(--amber); }
+.peer.offline { opacity: .5; }
+.slots { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 3px; margin: 6px 0; }
+.slots span, .probe-slot { text-align: center; padding: 3px 1px; background: #f5eee2; border-radius: 3px; font-size: 12px; }
+.slots .used { background: var(--olive-soft); }
+.probe-slot.used { background: var(--amber); }
+.model-note { color: var(--muted); padding: 13px 1px 0; font-size: 12px; line-height: 1.6; }
+@media (max-width: 1050px) {
+  main { width: calc(100% - 44px); }
+  .settings { justify-content: start; }
+  .panel-body, .panel-head { padding-inline: 12px; }
+}
+@media (max-width: 760px) {
+  main { width: calc(100% - 30px); padding-top: 23px; }
+  header { flex-wrap: wrap; gap: 6px; }
+  .local { font-size: 11px; }
+  .toolbar { gap: 9px 13px; margin-top: 16px; }
+  .panels { grid-template-columns: 1fr; gap: 12px; }
+  .panel-body { padding-inline: 12px; }
+}
+@media (max-width: 367px) {
+  .diagram { grid-template-columns: minmax(96px, 1fr) 56px minmax(100px, 1fr); gap: 5px; }
+  .box { padding-inline: 4px; }
+  .route-label { font-size: 9px; }
+}
+@media (prefers-reduced-motion: reduce) { .packet.running { animation-duration: .001s; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>BT 调度策略演示</h1><p>在相同场景中观察请求、数据块和 Peer 授权的变化。</p></div>
+    <span class="local">离线模拟</span>
+  </header>
+  <div class="toolbar" aria-label="演示控制">
+    <div class="modes" role="group" aria-label="选择实验场景">
+      <button type="button" data-mode="piece" aria-pressed="true">分片选择</button>
+      <button type="button" data-mode="grant" aria-pressed="false">Peer 授权</button>
+    </div>
+    <div class="transport" role="group" aria-label="播放控制">
+      <button type="button" id="play" aria-label="播放">▶ 播放</button>
+      <button type="button" id="step">单步</button>
+      <button type="button" id="reset">重置</button>
+    </div>
+    <div class="settings">
+      <label for="epsilon" id="epsilon-label">分片 ε</label>
+      <input type="range" id="epsilon" min="0" max="1" step=".05" value=".10">
+      <output id="epsilon-value" for="epsilon">0.10</output>
+      <label for="speed">速度</label>
+      <select id="speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="3">3×</option></select>
+    </div>
+  </div>
+  <div class="cursor">
+    <label for="timeline">实验时间</label>
+    <input type="range" id="timeline" min="0" max="24" value="0">
+    <output id="clock" for="timeline">0.0 s</output>
+  </div>
+  <section class="panels" aria-label="优化前后对照">
+    <article class="panel before" id="before"></article>
+    <article class="panel after" id="after"></article>
+  </section>
+  <p class="model-note" id="model-note"></p>
+</main>
+<script>
+"use strict";
+const ids = [1, 2, 3, 4, 5, 6];
+const providers = [
+  {name: "A", has: [1, 3, 4]},
+  {name: "B", has: [2, 3, 5, 6]},
+];
+const peers = [
+  {name: "A", score: 92, joins: 1}, {name: "B", score: 70, joins: 1},
+  {name: "C", score: 56, joins: 1}, {name: "D", score: 47, joins: 1},
+  {name: "E", score: 24, joins: 1}, {name: "F", score: 17, joins: 3},
+  {name: "G", score: 10, joins: 5},
+];
+const observed = (peer, time) => peer.name === "F" && time >= 20 ? 76 : peer.score;
+const el = id => document.getElementById(id);
+const modeConfig = {
+  piece: {max: 24, dt: .6, epsilon: .10, epsilonLabel: "分片 ε",
+    note: "分片场景模拟旧版进入回退分支时漏查对端位图的情况。缩小为六片和单条在途请求，遇到不可用片后换端。耗时为模拟值。"},
+  grant: {max: 36, dt: 1, epsilon: .20, epsilonLabel: "乐观槽 ε",
+    note: "授权场景以秒为步长，Peer 评分是演示输入。图中展示的是许可状态与轮换。实测数据见 PPT。"},
+};
+let mode = "piece";
+let time = 0;
+let states;
+let timer = null;
+
+function draw(state) {
+  let n = state.rng >>> 0;
+  n ^= n << 13;
+  n ^= n >>> 17;
+  n ^= n << 5;
+  state.rng = n >>> 0;
+  return state.rng / 4294967296;
+}
+function choose(state, sorted, epsilon) {
+  const explore = epsilon === 1 || (epsilon > 0 && draw(state) < epsilon);
+  const choice = sorted[explore ? Math.floor(draw(state) * sorted.length) : 0];
+  return {choice, explore};
+}
+function initial(after) {
+  const common = {after, rng: 12345, sends: 0, packet: "", title: "", reason: ""};
+  return mode === "piece"
+    ? {...common, owned: new Set(), pending: null, bad: 0, cursor: 1, focus: null,
+       title: "已交换位图", reason: "A 与 B 的供片范围不同。启动或单步查看第一条 REQUEST。"}
+    : {...common, regular: [], probe: null, probeDue: 0, first: null, focus: [],
+       title: "等待 INTERESTED", reason: "初始连接未获授权。Peer 会在相同的模拟时间接入。"};
+}
+function advancePiece(state, epsilon) {
+  state.packet = "";
+  if (state.pending) {
+    const {part, peer} = state.pending;
+    state.pending = null;
+    if (peer.has.includes(part)) {
+      state.owned.add(part);
+      state.packet = "PIECE →";
+      state.title = state.owned.size === ids.length ? "全部分片已校验" : `收到分片 ${part}`;
+      state.reason = `Peer ${peer.name} 返回载荷。示意校验通过后，客户端更新本地位图。`;
+    } else {
+      state.bad++;
+      state.packet = "无可用数据";
+      state.title = `Peer ${peer.name} 无分片 ${part}`;
+      state.reason = "这条请求占用了调度机会。该片仍为缺片，将交给下一端处理。";
+    }
+    return;
+  }
+  if (state.owned.size === ids.length) return;
+  const peer = providers[state.cursor % providers.length];
+  state.cursor++;
+  const missing = ids.filter(part => !state.owned.has(part));
+  let part;
+  if (state.after) {
+    const rarity = id => providers.filter(p => p.has.includes(id)).length;
+    const candidates = missing.filter(id => peer.has.includes(id))
+      .sort((a, b) => rarity(a) - rarity(b) || a - b);
+    if (!candidates.length) {
+      state.focus = {peer};
+      state.title = `Peer ${peer.name} 无候选`;
+      state.reason = "本端缺片与该 Peer 位图没有交集，跳过这一次发送机会。";
+      return;
+    }
+    const result = choose(state, candidates, epsilon);
+    part = result.choice;
+    state.title = `${result.explore ? "探索" : "利用"}选中分片 ${part}`;
+    state.reason = `Peer ${peer.name} 合法候选为 ${candidates.join("、")}。片 ${part} 有 ${rarity(part)} 个已知持有者。`;
+  } else {
+    part = missing[0];
+    state.title = `按缺片顺序请求分片 ${part}`;
+    state.reason = `旧版回退分支向 Peer ${peer.name} 尝试第一个本地缺片，该分支漏查了对端位图。`;
+  }
+  state.pending = {part, peer};
+  state.focus = state.pending;
+  state.sends++;
+  state.packet = "← REQUEST";
+}
+function advanceGrant(state, time, epsilon) {
+  state.packet = "";
+  state.focus = [];
+  const present = peers.filter(peer => peer.joins <= time)
+    .sort((a, b) => observed(b, time) - observed(a, time) || a.name.localeCompare(b.name));
+  const selectRegular = state.after ? time > 1 : time === 10 || time === 20 || time === 30;
+  if (!present.length) return;
+  if (!selectRegular) {
+    state.title = state.first === null ? "INTERESTED 已到达" : "保留现有授权";
+    state.reason = state.first !== null ? "等到下一次策略更新再比较当前连接。"
+      : state.after ? "收到对端兴趣，下一次事件循环可以补入空槽。"
+        : "已有上传需求，常规授权仍在等待 10 秒周期。";
+    return;
+  }
+  const previous = [...state.regular, state.probe];
+  state.regular = present.slice(0, 4).map(peer => peer.name);
+  const remaining = present.filter(peer => !state.regular.includes(peer.name)).map(peer => peer.name);
+  const updateProbe = state.after ? remaining.length && (!remaining.includes(state.probe) || time >= state.probeDue)
+    : remaining.length && time === 30;
+  let probeReason = "";
+  if (updateProbe) {
+    const result = choose(state, remaining, state.after ? epsilon : 1);
+    state.probe = result.choice;
+    state.probeDue = time + 30;
+    probeReason = `候选 ${remaining.join("、")}。乐观槽由${result.explore ? "探索" : "利用"}选中 ${state.probe}。`;
+  }
+  const permitted = [...state.regular, state.probe].filter(Boolean);
+  const revoked = previous.filter(name => name && !permitted.includes(name));
+  state.focus = permitted.filter(name => !previous.includes(name));
+  state.sends += state.focus.length;
+  if (state.focus.length) {
+    state.packet = "← UNCHOKE";
+    if (state.first === null) state.first = time;
+  }
+  state.title = revoked.length ? `收回 ${revoked.join("、")}，授权 ${state.focus.join("、")}`
+    : state.focus.length ? `授权 ${state.focus.join("、")}` : "保留现有授权";
+  state.reason = probeReason || (state.after ? "按已观测贡献维持常规槽。乐观槽在约 30 秒后重评。"
+    : "周期刷出四个常规槽。乐观槽在 30 秒时评选。");
+  if (time === 20 && revoked.length) state.reason = "F 的估计速率上升。系统在此测速窗口结束后更新常规槽，先撤销再补位。";
+}
+
+function bits(held, focus) {
+  return `<div class="pieces">${ids.map(n => `<span aria-label="片 ${n} ${held.includes(n) ? '已有' : '缺失'}" class="piece${held.includes(n) ? ' has' : ''}${n === focus ? ' target' : ''}">${n}</span>`).join("")}</div>`;
+}
+function diagramPiece(state, animate) {
+  const network = providers.map(p => `<div class="box${p === state.focus?.peer ? ' active' : ''}">
+    <div class="node-title"><b>Peer ${p.name}</b><span>对端位图</span></div>${bits(p.has, p === state.focus?.peer ? state.focus?.part : null)}</div>`).join("");
+  return `<div class="nodes">${network}</div>${link(state.packet, animate)}
+    <div class="box"><div class="node-title"><b>ttorrent</b><span>本地位图</span></div>${bits([...state.owned], state.pending?.part)}</div>`;
+}
+function diagramGrant(state, animate) {
+  const network = peers.map(p => {
+    const kind = p.name === state.probe ? "probing" : state.regular.includes(p.name) ? "allowed"
+      : p.joins > time ? "offline" : "";
+    const score = observed(p, time);
+    return `<span class="peer ${kind}" title="Peer ${p.name}，示意评分 ${score}"><b>${p.name}</b>
+      <span>${p.joins > time ? "未接入" : score}</span></span>`;
+  }).join("");
+  const regular = Array.from({length: 4}, (_, n) => `<span class="${state.regular[n] ? 'used' : ''}">${state.regular[n] || '·'}</span>`).join("");
+  return `<div class="box"><div class="node-title"><b>Peer 池</b><span>示意评分</span></div><div class="peer-list" style="margin-top:6px">${network}</div></div>
+    ${link(state.packet, animate)}
+    <div class="box"><div class="node-title"><b>常规槽</b><span>最多四个</span></div><div class="slots">${regular}</div>
+    <div class="node-title"><b>乐观槽</b><span>最多一个</span></div><div class="probe-slot ${state.probe ? 'used' : ''}">${state.probe || '空'}</div></div>`;
+}
+function link(kind, animate) {
+  const running = animate && kind;
+  return `<div class="route"><span class="route-label">${kind || "空闲"}</span><span class="line"><span class="packet${running ? ' running' : ''}${kind.startsWith("PIECE") ? ' back' : ''}${kind === "无可用数据" ? ' rejected' : ''}"></span></span></div>`;
+}
+function renderPanel(state, animate) {
+  const piece = mode === "piece";
+  const headline = piece ? `${state.owned.size}/6` : state.first === null ? "—" : `${state.first}s`;
+  const scores = piece
+    ? [[state.sends, "REQUEST"], [state.bad, "不可用请求"], [state.owned.size, "已校验分片"]]
+    : [[state.regular.length, "常规授权"], [state.probe ? 1 : 0, "乐观授权"], [state.sends, "累计 UNCHOKE"]];
+  const title = state.after ? "优化后" : "优化前";
+  const subtitle = piece ? state.after ? "位图过滤 · 稀缺优先 · ε 探索" : "旧版回退分支 · 按本地缺片选择"
+    : state.after ? "兴趣驱动补位 · 四常规一乐观" : "等待周期性授权";
+  el(state.after ? "after" : "before").innerHTML =
+    `<div class="panel-head"><div><h2>${title}</h2><p>${subtitle}</p></div>
+       <div class="headline-number">${headline}<small>${piece ? '校验进度' : '首次授权'}</small></div></div>
+     <div class="panel-body"><div class="diagram">${piece ? diagramPiece(state, animate) : diagramGrant(state, animate)}</div>
+       <div class="feedback"><strong>${state.title}</strong><p>${state.reason}</p></div>
+       <div class="stats">${scores.map(([value, label]) => `<div class="metric"><b>${value}</b><span>${label}</span></div>`).join("")}</div>
+     </div>`;
+}
+function render(animate = false) {
+  document.documentElement.style.setProperty("--flight", `${530 / Number(el("speed").value)}ms`);
+  for (const state of states) renderPanel(state, animate);
+  el("timeline").value = time;
+  el("clock").value = `${(time * modeConfig[mode].dt).toFixed(1)} s`;
+  el("step").disabled = time >= modeConfig[mode].max;
+  el("play").textContent = timer ? "Ⅱ 暂停" : time >= modeConfig[mode].max ? "↻ 重播" : "▶ 播放";
+  el("play").setAttribute("aria-label", timer ? "暂停" : time >= modeConfig[mode].max ? "重播" : "播放");
+}
+function applyStep() {
+  time++;
+  const epsilon = Number(el("epsilon").value);
+  for (const state of states) {
+    if (mode === "piece") advancePiece(state, epsilon);
+    else advanceGrant(state, time, epsilon);
+  }
+}
+function stop() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}
+function tick() {
+  if (time < modeConfig[mode].max) applyStep();
+  if (time >= modeConfig[mode].max) stop();
+  render(true);
+}
+function resetTo(target = 0) {
+  time = 0;
+  states = [initial(false), initial(true)];
+  while (time < target) applyStep();
+  render();
+}
+function selectMode(next) {
+  stop();
+  mode = next;
+  const config = modeConfig[mode];
+  for (const button of document.querySelectorAll("[data-mode]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  }
+  el("timeline").max = config.max;
+  el("epsilon").value = config.epsilon;
+  el("epsilon-value").value = config.epsilon.toFixed(2);
+  el("epsilon-label").textContent = config.epsilonLabel;
+  el("model-note").textContent = config.note;
+  resetTo();
+}
+function start() {
+  if (time >= modeConfig[mode].max) resetTo();
+  timer = setInterval(tick, 650 / Number(el("speed").value));
+  tick();
+}
+for (const button of document.querySelectorAll("[data-mode]")) {
+  button.addEventListener("click", () => selectMode(button.dataset.mode));
+}
+el("play").addEventListener("click", () => {
+  if (timer) { stop(); render(); } else start();
+});
+el("step").addEventListener("click", () => { stop(); tick(); });
+el("reset").addEventListener("click", () => { stop(); resetTo(); });
+el("timeline").addEventListener("input", event => { stop(); resetTo(Number(event.target.value)); });
+el("epsilon").addEventListener("input", event => {
+  stop();
+  el("epsilon-value").value = Number(event.target.value).toFixed(2);
+  resetTo(time);
+});
+el("speed").addEventListener("change", () => {
+  if (!timer) return;
+  stop();
+  timer = setInterval(tick, 650 / Number(el("speed").value));
+});
+selectMode("piece");
+</script>
+</body>
+</html>

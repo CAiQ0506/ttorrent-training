@@ -1,0 +1,894 @@
+diff --git a/Makefile b/Makefile
+index 9c1ebf2..eeb4303 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,13 +1,22 @@
+-CC=gcc
+-CFLAGS= -Iinclude -Wall  -g -DDEBUG
++CC = gcc
++CFLAGS = -Wall -g -DDEBUG
++ifeq ($(shell uname -s),Darwin)
++LDLIBS =
++else
++LDLIBS = -lcrypto
++endif
+ 
+ ttorrent: main.o parse_metafile.o tracker.o bitfield.o message.o peer.o data.o policy.o torrent.o bterror.o log.o signal_hander.o bt_hash.o
+-	$(CC) -o $@ $^ -ldl
++	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+ 
+-.PHONY: clean
++test_client: tests/test_client.c parse_metafile.o tracker.o bitfield.o message.o peer.o data.o policy.o torrent.o bterror.o log.o signal_hander.o bt_hash.o
++	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -I. -o $@ $^ $(LDLIBS)
++
++.PHONY: clean test
++test: test_client
++	./test_client
+ clean:
+-#cat main.c
+-	rm -rf *.o ttorrent
++	rm -f *.o ttorrent test_client
+ 
+ check-syntax:
+ 	gcc -o nul -S ${CHK_SOURCES}
+diff --git a/bitfield.c b/bitfield.c
+index 9e6d4a3..85b5125 100644
+--- a/bitfield.c
++++ b/bitfield.c
+@@ -153,35 +153,24 @@ int restore_bitmap()
+ 	return 0;
+ }
+ 
+-int is_interested(Bitmap *dst,Bitmap *src)
++int is_interested(Bitmap *dst, Bitmap *src)
+ {
+-	unsigned char const_char[8] = { 0x80,0x40,0x20,0x10,0x08,0x04,0x02,0x01};
+-	unsigned char c1, c2;
+-	int           i, j;
+-	
+-	if( dst==NULL || src==NULL )  return -1;
+-	if( dst->bitfield==NULL || src->bitfield==NULL )  return -1;
+-	if( dst->bitfield_length!=src->bitfield_length ||
+-		dst->valid_length!=src->valid_length )
+-		return -1;
+-	
+-	for(i = 0; i < dst->bitfield_length-1; i++) {
+-		for(j = 0; j < 8; j++) {
+-			c1 = (dst->bitfield)[i] & const_char[j];
+-			c2 = (src->bitfield)[i] & const_char[j];
+-			if(c1>0 && c2==0) return 1;
+-		}
+-	}
+-	
+-	j  = dst->valid_length % 8;
+-	c1 = dst->bitfield[dst->bitfield_length-1];
+-	c2 = src->bitfield[src->bitfield_length-1];
+-	for(i = 0; i < j; i++) { //比较最后一个字节 
+-		if( (c1&const_char[i])>0 && (c2&const_char[i])==0 )
+-			return 1;
+-	}
+-	
+-	return 0;
++    if (dst == NULL || src == NULL || dst->bitfield == NULL ||
++        src->bitfield == NULL || dst->valid_length <= 0 ||
++        dst->valid_length != src->valid_length ||
++        dst->bitfield_length != src->bitfield_length ||
++        dst->bitfield_length != (dst->valid_length - 1) / 8 + 1)
++        return -1;
++
++    for (int i = 0; i < dst->bitfield_length; i++) {
++        unsigned char missing = dst->bitfield[i] & ~src->bitfield[i];
++        int valid = dst->valid_length - i * 8;
++        if (valid < 8)
++            missing &= (unsigned char)(0xffu << (8 - valid));
++        if (missing != 0)
++            return 1;
++    }
++    return 0;
+ }
+ /*  
+     以上函数的功能测试代码如下：
+diff --git a/bt_hash.c b/bt_hash.c
+index 0362247..84d2542 100644
+--- a/bt_hash.c
++++ b/bt_hash.c
+@@ -21,8 +21,11 @@
+ bt_hash_t *
+ bt_hash_new (void)
+ {
+-    bt_hash_t *self = (bt_hash_t *) malloc (sizeof (bt_hash_t));
+-    SHA1_Init (&self->context);
++    bt_hash_t *self = calloc(1, sizeof(*self));
++    if (self != NULL && SHA1_Init(&self->context) != 1) {
++        free(self);
++        return NULL;
++    }
+     return self;
+ }
+ 
+@@ -92,7 +95,7 @@ bt_hash_test (bool verbose)
+     bt_hash_t *hash = bt_hash_new ();
+     bt_hash_update (hash, buffer, 1024);
+     byte *data = bt_hash_data (hash);
+-    size_t size = bt_hash_size (hash);
++    assert (bt_hash_size (hash) == SHA_DIGEST_LENGTH);
+     assert (data [0] == 0xDE);
+     assert (data [1] == 0xB2);
+     assert (data [2] == 0x38);
+diff --git a/data.c b/data.c
+index 73a9d11..e44d17e 100644
+--- a/data.c
++++ b/data.c
+@@ -1,5 +1,19 @@
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
++
++static void report_verified_piece(int index)
++{
++    const char *enabled = getenv("TTORRENT_PROGRESS");
++    if (enabled && strcmp(enabled, "1") == 0) {
++        printf("BT_VERIFIED %d\n", index);
++        fflush(stdout);
++    }
++}
++
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <unistd.h>
+ #include <string.h>
+ #include <sys/types.h>
+@@ -108,13 +122,12 @@ int create_btcache()
+ 		else  { last->next = node; last = node; }
+ 	}
+ 
+-    //TODO 这些都是用来算最后一个piece有多少个slice
+-    int count = file_length % piece_length / (16*1024); //要多个btcache？
+-	if(file_length % piece_length % (16*1024) != 0)  count++;
+-	last_piece_count = count;
+-
+-	last_slice_len = file_length % piece_length % (16*1024);
+-	if(last_slice_len == 0)  last_slice_len = 16*1024;
++    int final_piece_bytes = file_length % piece_length;
++    if (final_piece_bytes == 0)
++        final_piece_bytes = piece_length;
++    int count = (final_piece_bytes + 16 * 1024 - 1) / (16 * 1024);
++    last_piece_count = count;
++    last_slice_len = (final_piece_bytes - 1) % (16 * 1024) + 1;
+ 
+ 	last_piece_index = pieces_length / 20 -1;
+ 
+@@ -192,7 +205,6 @@ int get_files_count()
+ int create_files()
+ {
+ 	int  ret, i;
+-	char buff[1] = { 0x0 };
+ 
+     printf("in create_file multi_file:%d\n",multi_file);
+ 
+@@ -208,11 +220,8 @@ int create_files()
+ 		*fds = open(file_name,O_RDWR|O_CREAT,0777);
+ 		if(*fds < 0)  { printf("%s:%d error",__FILE__,__LINE__); return -1; }
+ 
+-		ret = lseek(*fds,file_length-1,SEEK_SET);
+-		if(ret < 0)   { printf("%s:%d error",__FILE__,__LINE__); return -1; }
+-
+-		ret = write(*fds,buff,1);
+-		if(ret != 1)  { printf("%s:%d error",__FILE__,__LINE__); return -1; }
++		if (ftruncate(*fds, file_length) != 0)
++			return -1;
+ 
+ 	} else {  // 待下载的是多个文件
+ 		// 查看目录是否已创建,若没有则创建
+@@ -230,11 +239,8 @@ int create_files()
+ 			fds[i] = open(p->path,O_RDWR|O_CREAT,0777);
+ 			if(fds[i] < 0) {printf("%s:%d error",__FILE__,__LINE__); return -1;}
+ 
+-			ret = lseek(fds[i],p->length-1,SEEK_SET);
+-			if(ret < 0)    {printf("%s:%d error",__FILE__,__LINE__); return -1;}
+-
+-			ret = write(fds[i],buff,1);
+-			if(ret != 1)   {printf("%s:%d error",__FILE__,__LINE__); return -1;}
++			if (ftruncate(fds[i], p->length) != 0)
++				return -1;
+ 
+ 			p = p->next;
+ 			i++;
+@@ -245,74 +251,49 @@ int create_files()
+ }
+ 
+ // 判断一个Btcache结点(即一个slice)中的数据要写到哪个文件的哪个位置,并写入
+-int write_btcache_node_to_harddisk(Btcache *node)
++static int write_at(int fd, long long offset, const char *bytes, size_t length)
+ {
+-	long long     line_position;
+-	Files         *p;
+-	int           i;
+-
+-	if((node == NULL) || (fds == NULL))  return -1;
+-
+-	// 无论是否下载多文件，将要下载的所有数据看成一个线性字节流
+-	// line_position指示要写入硬盘的线性位置
+-	// piece_length为每个piece长度，它被定义在parse_metafile.c中
+-	line_position = node->index * piece_length + node->begin;
+-
+-    if( is_multi_files() == 0 ) {  // 如果下载的是单个文件
+-		lseek(*fds,line_position,SEEK_SET);
+-		write(*fds,node->buff,node->length);
+-		return 0;
+-	}
+-
+-	// 下载的是多个文件
+-	if(files_head == NULL) {
+-		printf("%s:%d file_head is NULL",__FILE__,__LINE__);
+-		return -1;
+-	}
+-	p = files_head;
+-	i = 0;
+-	while(p != NULL) {
+-		if((line_position < p->length) && (line_position+node->length < p->length)) {
+-			// 待写入的数据属于同一个文件
+-			lseek(fds[i],line_position,SEEK_SET);
+-			write(fds[i],node->buff,node->length);
+-			break;
+-		}
+-		else if((line_position < p->length) && (line_position+node->length >= p->length)) {
+-			// 待写入的数据跨越了两个文件或两个以上的文件
+-			int offset = 0;             // buff内的偏移,也是已写的字节数
+-			int left   = node->length;  // 剩余要写的字节数
+-
+-			lseek(fds[i],line_position,SEEK_SET);
+-			write(fds[i],node->buff,p->length - line_position);
+-			offset = p->length - line_position;        // offset存放已写的字节数
+-			left = left - (p->length - line_position); // 还需写在字节数
+-			p = p->next;                               // 用于获取下一个文件的长度
+-			i++;                                       // 获取下一个文件描述符
+-
+-			while(left > 0)
+-				if(p->length >= left) {  // 当前文件的长度大于等于要写的字节数
+-					lseek(fds[i],0,SEEK_SET);
+-					write(fds[i],node->buff+offset,left); // 写入剩余要写的字节数
+-					left = 0;
+-				} else {  // 当前文件的长度小于要写的字节数
+-					lseek(fds[i],0,SEEK_SET);
+-					write(fds[i],node->buff+offset,p->length); // 写满当前文件
+-					offset = offset + p->length;
+-					left = left - p->length;
+-					i++;
+-					p = p->next;
+-				}
++    while (length > 0) {
++        ssize_t written = pwrite(fd, bytes, length, offset);
++        if (written < 0 && errno == EINTR)
++            continue;
++        if (written <= 0)
++            return -1;
++        bytes += written;
++        offset += written;
++        length -= written;
++    }
++    return 0;
++}
+ 
+-				break;
+-		} else {
+-			// 待写入的数据不应写入当前文件
+-			line_position = line_position - p->length;
+-			i++;
+-			p = p->next;
+-		}
+-	}
+-	return 0;
++int write_btcache_node_to_harddisk(Btcache *node)
++{
++    if (!node || !fds || node->index < 0 || node->begin < 0 || node->length <= 0)
++        return -1;
++
++    long long offset = (long long)node->index * piece_length + node->begin;
++    if (offset > file_length || node->length > file_length - offset)
++        return -1;
++    if (!is_multi_files())
++        return write_at(fds[0], offset, node->buff, (size_t)node->length);
++
++    size_t left = (size_t)node->length;
++    const char *bytes = node->buff;
++    int i = 0;
++    for (Files *file = files_head; file && left; file = file->next, ++i) {
++        if (offset >= file->length) {
++            offset -= file->length;
++            continue;
++        }
++        long long room = file->length - offset;
++        size_t count = room < (long long)left ? (size_t)room : left;
++        if (write_at(fds[i], offset, bytes, count) != 0)
++            return -1;
++        bytes += count;
++        left -= count;
++        offset = 0;
++    }
++    return left == 0 ? 0 : -1;
+ }
+ 
+ // 从硬盘读出数据，存放到缓冲区中，在peer需要时发送给peer
+@@ -449,8 +430,14 @@ int write_piece_to_harddisk(int sequnce,Peer *peer)
+ 
+ 	node_ptr = p;
+ 	slice_count = piece_length / (16*1024);
++    Btcache *block = p;
++    for (int remaining = slice_count; remaining > 0; --remaining, block = block->next) {
++        if (write_btcache_node_to_harddisk(block) != 0) {
++            perror("write piece");
++            return -1;
++        }
++    }
+ 	while(slice_count > 0) {
+-		write_btcache_node_to_harddisk(node_ptr);
+ 
+ 		// 在peer中的请求队列中删除piece请求
+ 		Request_piece *req_p = peer->Request_piece_head;
+@@ -489,6 +476,7 @@ int write_piece_to_harddisk(int sequnce,Peer *peer)
+ 
+ 	// 更新位图
+ 	set_bit_value(bitmap,index_copy,1);
++	report_verified_piece(index_copy);
+ 
+ 	// 准备发送have消息
+ 	for(i = 0; i < 64; i++) {
+@@ -923,6 +911,7 @@ int write_last_piece_to_btcache(Peer *peer)
+ 	unsigned char  piece_hash1[20], piece_hash2[20];
+ 	Btcache        *p = last_piece;
+     bt_hash_t *hash = bt_hash_new();
++    if (hash == NULL) return -1;
+ 
+ 	// 校验piece的HASH值
+ 	while(p != NULL) {
+@@ -951,16 +940,21 @@ int write_last_piece_to_btcache(Peer *peer)
+ 
+ 	p = last_piece;
+ 	while( p != NULL) {
+-		write_btcache_node_to_harddisk(p);
++        if (write_btcache_node_to_harddisk(p) != 0) {
++            bt_hash_destroy(&hash);
++            perror("write last piece");
++            return -1;
++        }
+ 		p = p->next;
+ 	}
+ 	printf("@@@@@@  last piece write to harddisk OK @@@@@@\n");
+ 
+ 	// 在peer中的请求队列中删除piece请求
+-    //FIXME
++    delete_request_end_mode(index);
+ 
+ 	// 更新位图
+ 	set_bit_value(bitmap,index,1);
++	report_verified_piece(index);
+ 
+ 	// 准备发送have消息
+ 	for(i = 0; i < 64; i++) {
+diff --git a/parse_metafile.c b/parse_metafile.c
+index 002f4bf..11653ef 100644
+--- a/parse_metafile.c
++++ b/parse_metafile.c
+@@ -404,6 +404,7 @@ int get_info_hash()
+     if(i == filesize)  return -1;
+ 
+     bt_hash_t *hash = bt_hash_new();
++    if (hash == NULL) return -1;
+     bt_hash_update(hash,&metafile_content[begin],end-begin+1);
+     bt_hash_data(hash);
+     
+diff --git a/policy.c b/policy.c
+index da713c4..386d13a 100644
+--- a/policy.c
++++ b/policy.c
+@@ -89,6 +89,7 @@ int select_unchoke_peer()
+ 		}
+     //???
+ 		if(p == NULL)  { unchoke_peers.unchkpeer[i] = NULL; j++; }
++	}
+ 
+ 
+   //???
+@@ -368,149 +369,79 @@ int is_seed(Peer *node)
+ }
+ 
+ // 生成request请求消息,实现了片断选择算法,17为一个request消息的固定长度
+-int create_req_slice_msg(Peer *node)
++static int piece_is_requested(int index)
+ {
+-	int index, begin, length = 16*1024;
+-	int i, count = 0;
+-
+-	if(node == NULL)  return -1;
+-	// 如果被peer阻塞或对peer不感兴趣,就没有必要生成request消息
+-	if(node->peer_choking==1 || node->am_interested==0 )  return -1;
+-
+-	// 如果之前向该peer发送过请求,则根据之前的请求构造新请求
+-	// 遵守一条原则：同一个piece的所有slice应该从同一个peer处下载
+-	Request_piece *p = node->Request_piece_head, *q = NULL;
+-	if(p != NULL) {
+-		while(p->next != NULL)  { p = p->next; } // 定位到最后一个结点处
+-
+-		// 一个piece的最后一个slice的起始下标
+-		int last_begin = piece_length - 16*1024;
+-		// 如果是最后一个piece
+-		if(p->index == last_piece_index) {
+-			last_begin = (last_piece_count - 1) * 16 * 1024;
+-		}
+-
+-		// 当前piece还有未请求的slice,则构造请求消息
+-		if(p->begin < last_begin) {
+-			index = p->index;
+-			begin = p->begin + 16*1024;
+-			count = 0;
+-
+-			while(begin!=piece_length && count<1) {
+-				// 如果是最后一个piece的最后一个slice
+-				if(p->index == last_piece_index) {
+-					if( begin == (last_piece_count - 1) * 16 * 1024 )
+-						length = last_slice_len;
+-				}
+-
+-				create_request_msg(index,begin,length,node);
+-
+-				q = (Request_piece *)malloc(sizeof(Request_piece));
+-				if(q == NULL) {
+-					printf("%s:%d error\n",__FILE__,__LINE__);
+-					return -1;
+-				}
+-				q->index  = index;
+-				q->begin  = begin;
+-				q->length = length;
+-				q->next   = NULL;
+-				p->next   = q;
+-				p         = q;
+-
+-				begin += 16*1024;
+-				count++;
+-			}
+-
+-			return 0;  // 构造完毕,就返回
+-		}
+-	}
+-
+-	// 然后去btcache_head中寻找这样的piece:它没有下载完,但它不在任何peer的
+-	// request消息队列中,应该优先下载这样的piece,出现这样的piece的原因是:
+-	// 从一个peer处下载一个piece,还没下载完,那个peer就将我们choke了或下线了
+-
+-	// 但是测试结果表明, 以这种方式这种方式创建rquest请求执行效率并不高
+-	// 如果直接丢弃未下载完成的piece,则没有必要进行这种生成请求的方式
+-	// int ret = create_req_slice_msg_from_btcache(node);
+-	// if(ret == 0) return 0;
+-
+-	// 生成随机数
+-	if(get_rand_numbers(pieces_length/20) == -1) {
+-		printf("%s:%d error\n",__FILE__,__LINE__);
+-		return -1;
+-	}
+-	// 随机选择一个piece的下标,该下标所代表的piece应该没有向任何peer请求过
+-	for(i = 0; i < pieces_length/20; i++) {
+-		index = rand_num[i];
+-
+-		// 判断对于以index为下标的piece,peer是否拥有
+-		if( get_bit_value(&(node->bitmap),index) != 1)  continue;
+-		// 判断对于以index为下标的piece,是否已经下载
+-		if( get_bit_value(bitmap,index) == 1) continue;
+-
+-		// 判断对于以index为下标的piece,是否已经请求过了
+-		Peer          *peer_ptr = peer_head;
+-		Request_piece *reqt_ptr;
+-		int           find = 0;
+-		while(peer_ptr != NULL) {
+-			reqt_ptr = peer_ptr->Request_piece_head;
+-			while(reqt_ptr != NULL) {
+-				if(reqt_ptr->index == index)  { find = 1; break; }
+-				reqt_ptr = reqt_ptr->next;
+-			}
+-			if(find == 1) break;
+-
+-			peer_ptr = peer_ptr->next;
+-		}
+-		if(find == 1) continue;
+-
+-		break; // 程序若执行到此处,说明已经找到一个复合要求的index
+-	}
+-	if(i == pieces_length/20) {
+-		if(end_mode == 0)  end_mode = 1;
+-		for(i = 0; i < pieces_length/20; i++) {
+-			if( get_bit_value(bitmap,i) == 0 )  { index = i; break; }
+-		}
+-
+-		if(i == pieces_length/20) {
+-			printf("Can not find an index to IP:%s\n",node->ip);
+-			return -1;
+-		}
+-	}
++    for (Peer *peer = peer_head; peer != NULL; peer = peer->next) {
++        for (Request_piece *request = peer->Request_piece_head;
++             request != NULL; request = request->next) {
++            if (request->index == index)
++                return 1;
++        }
++    }
++    return 0;
++}
+ 
+-	// 构造piece请求消息
+-	begin = 0;
+-	count = 0;
+-	p = node->Request_piece_head;
+-	if(p != NULL)
+-		while(p->next != NULL)  p = p->next;
+-	while(count < 4) {
+-		// 如果是构造最后一个piece的请求消息
+-		if(index == last_piece_index) {
+-			if(count+1 > last_piece_count)
+-				break;
+-			if(begin == (last_piece_count - 1) * 16 * 1024)
+-				length = last_slice_len;
+-		}
++int create_req_slice_msg(Peer *node)
++{
++    const int block_size = 16 * 1024;
++    if (node == NULL || node->peer_choking || node->am_interested != 1 ||
++        is_interested(&node->bitmap, bitmap) != 1)
++        return -1;
++
++    Request_piece **tail = &node->Request_piece_head;
++    Request_piece *last = NULL;
++    while (*tail != NULL) {
++        last = *tail;
++        tail = &last->next;
++    }
+ 
+-		create_request_msg(index,begin,length,node);
+-
+-		q = (Request_piece *)malloc(sizeof(Request_piece));
+-		if(q == NULL) { printf("%s:%d error\n",__FILE__,__LINE__); return -1; }
+-		q->index  = index;
+-		q->begin  = begin;
+-		q->length = length;
+-		q->next   = NULL;
+-		if(node->Request_piece_head == NULL)  { node->Request_piece_head = q; p = q; }
+-		else  { p->next = q; p = q; }
+-		//printf("*** create request index:%-6d begin:%-6x to IP:%s ***\n",
+-		//	index,q->begin,node->ip);
+-		begin += 16*1024;
+-		count++;
+-	}
++    int index = -1;
++    int begin = 0;
++    int limit = 4;
++    if (last != NULL) {
++        index = last->index;
++        begin = last->begin + last->length;
++        limit = 1;
++    } else {
++        int duplicate = -1;
++        for (int candidate = 0; candidate < bitmap->valid_length; candidate++) {
++            if (get_bit_value(&node->bitmap, candidate) != 1 ||
++                get_bit_value(bitmap, candidate) != 0)
++                continue;
++            if (!piece_is_requested(candidate)) {
++                index = candidate;
++                break;
++            }
++            if (duplicate < 0)
++                duplicate = candidate;
++        }
++        if (index < 0) {
++            if (duplicate < 0)
++                return -1;
++            index = duplicate;
++            end_mode = 1;
++        }
++    }
+ 
+-	if(rand_num != NULL)  { free(rand_num); rand_num = NULL; }
+-	return 0;
++    int piece_bytes = index == last_piece_index
++        ? (last_piece_count - 1) * block_size + last_slice_len
++        : piece_length;
++    for (int sent = 0; sent < limit && begin < piece_bytes; sent++) {
++        int remaining = piece_bytes - begin;
++        int length = remaining < block_size ? remaining : block_size;
++        Request_piece *request = malloc(sizeof(*request));
++        if (request == NULL)
++            return -1;
++        if (create_request_msg(index, begin, length, node) != 0) {
++            free(request);
++            return -1;
++        }
++        *request = (Request_piece){index, begin, length, NULL};
++        *tail = request;
++        tail = &request->next;
++        begin += length;
++    }
++    return 0;
+ }
+ 
+ // 以下这个函数实际并未调用,若要使用需先在头文件中声明
+diff --git a/tests/local_download.py b/tests/local_download.py
+new file mode 100644
+index 0000000..83bab63
+--- /dev/null
++++ b/tests/local_download.py
+@@ -0,0 +1,140 @@
++"""Run a BitTorrent v1 download through an HTTP Tracker and TCP seed on loopback."""
++import argparse
++import hashlib
++import http.server
++import socket
++import struct
++import subprocess
++import threading
++from pathlib import Path
++from urllib.parse import unquote_to_bytes, urlsplit
++
++
++def bencode(value):
++    if isinstance(value, int):
++        return f"i{value}e".encode()
++    if isinstance(value, bytes):
++        return str(len(value)).encode() + b":" + value
++    if isinstance(value, list):
++        return b"l" + b"".join(map(bencode, value)) + b"e"
++    return b"d" + b"".join(bencode(key) + bencode(value[key]) for key in sorted(value)) + b"e"
++
++
++def read_exact(conn, size):
++    result = bytearray()
++    while len(result) < size:
++        data = conn.recv(size - len(result))
++        if not data:
++            raise EOFError
++        result.extend(data)
++    return bytes(result)
++
++
++def frame(message_id, body=b""):
++    return struct.pack("!IB", len(body) + 1, message_id) + body
++
++
++def run(client, directory, first_size, second_size):
++    directory.mkdir(parents=True, exist_ok=False)
++    piece_length = 32768
++    alpha = hashlib.shake_256(b"course demo alpha").digest(first_size)
++    beta = hashlib.shake_256(b"course demo beta").digest(second_size)
++    content = alpha + beta
++    pieces = [content[i:i + piece_length] for i in range(0, len(content), piece_length)]
++    info = {
++        b"files": [
++            {b"length": len(alpha), b"path": [b"alpha.bin"]},
++            {b"length": len(beta), b"path": [b"beta.bin"]},
++        ],
++        b"name": b"course-data",
++        b"piece length": piece_length,
++        b"pieces": b"".join(hashlib.sha1(part).digest() for part in pieces),
++    }
++    info_hash = hashlib.sha1(bencode(info)).digest()
++    events = []
++    errors = []
++    with socket.socket() as listener:
++        listener.bind(("127.0.0.1", 0))
++        listener.listen()
++        listener.settimeout(20)
++        port = listener.getsockname()[1]
++
++        class Tracker(http.server.BaseHTTPRequestHandler):
++            def do_GET(self):
++                query = dict(x.split("=", 1) for x in urlsplit(self.path).query.split("&"))
++                if unquote_to_bytes(query.get("info_hash", "")) != info_hash:
++                    self.send_error(400)
++                    return
++                compact_peer = socket.inet_aton("127.0.0.1") + struct.pack("!H", port)
++                response = bencode({b"interval": 1800, b"peers": compact_peer})
++                self.send_response(200)
++                self.send_header("Content-Length", str(len(response)))
++                self.end_headers()
++                self.wfile.write(response)
++                events.append("Tracker announce verified")
++
++            def log_message(self, *args):
++                pass
++
++        def seed():
++            try:
++                conn, _ = listener.accept()
++                with conn:
++                    conn.settimeout(20)
++                    identity = b"\x13BitTorrent protocol" + bytes(8) + info_hash
++                    client_handshake = read_exact(conn, 68)
++                    assert client_handshake[:48] == identity
++                    events.append("Peer handshake verified")
++                    availability = ((1 << len(pieces)) - 1) << (8 - len(pieces))
++                    conn.sendall(identity + b"-LC0001-seedpeer0001" + frame(5, bytes([availability])))
++                    while True:
++                        (length,) = struct.unpack("!I", read_exact(conn, 4))
++                        if not length:
++                            continue
++                        body = read_exact(conn, length)
++                        if body[0] == 2:
++                            conn.sendall(frame(1))
++                        elif body[0] == 6:
++                            index, offset, size = struct.unpack("!III", body[1:])
++                            block = pieces[index][offset:offset + size]
++                            assert len(block) == size and 0 < size <= 16384
++                            events.append(f"piece={index} offset={offset} bytes={size}")
++                            conn.sendall(frame(7, struct.pack("!II", index, offset) + block))
++            except EOFError:
++                pass
++            except Exception as exc:
++                errors.append(repr(exc))
++
++        with http.server.HTTPServer(("127.0.0.1", 0), Tracker) as tracker:
++            tracker_thread = threading.Thread(target=tracker.serve_forever, daemon=True)
++            peer_thread = threading.Thread(target=seed, daemon=True)
++            tracker_thread.start()
++            peer_thread.start()
++            announce = f"http://127.0.0.1:{tracker.server_port}/announce".encode()
++            (directory / "local.torrent").write_bytes(bencode({b"announce": announce, b"info": info}))
++            with (directory / "client.log").open("wb") as log:
++                result = subprocess.run(["stdbuf", "-oL", str(client), "local.torrent"],
++                                        cwd=directory, stdout=log, stderr=subprocess.STDOUT,
++                                        timeout=25)
++            tracker.shutdown()
++            peer_thread.join(1)
++
++    for event in events:
++        print(event)
++    assert result.returncode == 0 and not errors, (result.returncode, errors)
++    assert "Tracker announce verified" in events and "Peer handshake verified" in events
++    assert b"All Files Downloaded Successfully" in (directory / "client.log").read_bytes()
++    for name, expected in (("alpha.bin", alpha), ("beta.bin", beta)):
++        actual = (directory / "course-data" / name).read_bytes()
++        assert actual == expected
++        print(f"PASS {name} bytes={len(actual)} sha256={hashlib.sha256(actual).hexdigest()}")
++    print(f"PASS {len(pieces)} pieces, {len(content)} bytes")
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("client", type=Path)
++    parser.add_argument("output", type=Path, help="New directory for torrent, log and downloaded files")
++    parser.add_argument("--exact", action="store_true", help="Make the final piece exactly 32768 bytes")
++    args = parser.parse_args()
++    run(args.client.resolve(), args.output.resolve(), 25000, 7768 if args.exact else 45853)
+diff --git a/tests/test_client.c b/tests/test_client.c
+new file mode 100644
+index 0000000..0f837eb
+--- /dev/null
++++ b/tests/test_client.c
+@@ -0,0 +1,130 @@
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "bitfield.h"
++#include "bt_hash.h"
++#include "message.h"
++#include "parse_metafile.h"
++#include "peer.h"
++#include "policy.h"
++
++extern Bitmap *bitmap;
++extern Peer *peer_head;
++extern int end_mode, last_piece_index, last_piece_count, last_slice_len;
++
++static void test_hash(void)
++{
++    static const byte abc_sha1[] = {
++        0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e,
++        0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d
++    };
++    byte abc[] = "abc";
++    bt_hash_t *hash = bt_hash_new();
++    assert(hash != NULL);
++    bt_hash_update(hash, abc, 1);
++    bt_hash_update(hash, abc + 1, 2);
++    assert(bt_hash_size(hash) == sizeof(abc_sha1));
++    assert(memcmp(bt_hash_data(hash), abc_sha1, sizeof(abc_sha1)) == 0);
++    assert(memcmp(bt_hash_data(hash), abc_sha1, sizeof(abc_sha1)) == 0);
++    bt_hash_destroy(&hash);
++    assert(hash == NULL);
++    puts("PASS sha1 abc: split updates and repeated final read");
++}
++
++static void test_bitfield(void)
++{
++    unsigned char remote[] = {0x01, 0x7f};
++    unsigned char local[] = {0x00, 0x00};
++    Bitmap self = {.bitfield = local, .valid_length = 8, .bitfield_length = 1};
++    Bitmap other = {.bitfield = remote, .valid_length = 8, .bitfield_length = 1};
++    assert(is_interested(&other, &self) == 1);
++    assert(is_interested(&self, &other) == 0);
++    puts("PASS bitfield: eighth bit and direction");
++
++    self.valid_length = other.valid_length = 9;
++    self.bitfield_length = other.bitfield_length = 2;
++    local[0] = 0x01;
++    assert(is_interested(&other, &self) == 0);
++    remote[1] = 0x80;
++    assert(is_interested(&other, &self) == 1);
++    other.valid_length = 8;
++    assert(is_interested(&other, &self) == -1);
++    puts("PASS bitfield: tail padding ignored and incompatible maps rejected");
++}
++
++static void test_requests(void)
++{
++    char wire[MSG_SIZE];
++    unsigned char local = 0x80, remote = 0xe0;
++    Bitmap owned = {.bitfield = &local, .valid_length = 3, .bitfield_length = 1};
++    Peer peer = {.state = DATA, .am_interested = 1, .out_msg = wire};
++    peer.bitmap = (Bitmap){.bitfield = &remote, .valid_length = 3, .bitfield_length = 1};
++    Request_piece pending = {.index = 1, .begin = 0, .length = 16384};
++    Peer reserved = {.Request_piece_head = &pending, .next = &peer};
++    bitmap = &owned;
++    peer_head = &reserved;
++    piece_length = 32768;
++    last_piece_index = 2;
++    last_piece_count = 1;
++    last_slice_len = 5317;
++
++    assert(create_req_slice_msg(&peer) == 0);
++    assert(peer.Request_piece_head->index == 2);
++    assert(peer.Request_piece_head->begin == 0);
++    assert(peer.Request_piece_head->length == 5317);
++    assert(peer.Request_piece_head->next == NULL);
++    const unsigned char expected[] = {
++        0, 0, 0, 13, 6, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0x14, 0xc5
++    };
++    assert(peer.msg_len == sizeof(expected));
++    assert(memcmp(wire, expected, sizeof(expected)) == 0);
++    assert(create_req_slice_msg(&peer) == 0);
++    assert(peer.msg_len == sizeof(expected));
++    cancel_request_list(&peer);
++    puts("PASS scheduler: skip owned/reserved indices and encode a 5317-byte tail");
++
++    remote = 0x40;
++    peer.msg_len = 0;
++    assert(create_req_slice_msg(&peer) == 0);
++    assert(end_mode == 1 && peer.Request_piece_head->index == 1);
++    assert(peer.Request_piece_head->next->begin == 16384);
++    assert(peer.Request_piece_head->next->next == NULL);
++    cancel_request_list(&peer);
++    puts("PASS scheduler: duplicate only an available reserved piece");
++
++    reserved.Request_piece_head = NULL;
++    peer.msg_len = MSG_SIZE - 16;
++    assert(create_req_slice_msg(&peer) == -1);
++    assert(peer.Request_piece_head == NULL);
++    peer.msg_len = 0;
++    peer.peer_choking = 1;
++    assert(create_req_slice_msg(&peer) == -1 && peer.msg_len == 0);
++    peer.peer_choking = 0;
++    remote = 0x80;
++    assert(create_req_slice_msg(&peer) == -1 && peer.msg_len == 0);
++    puts("PASS scheduler: full buffer, choke, and no missing piece leave queue unchanged");
++
++    bitmap = NULL;
++    peer_head = NULL;
++}
++
++static void test_message_boundary(void)
++{
++    unsigned char wire[] = {0, 0, 0, 0, 0, 0, 0, 1, 1};
++    int ok_length = 0;
++    assert(is_complete_message(wire, sizeof(wire), &ok_length) == 1);
++    assert(ok_length == sizeof(wire));
++    assert(is_complete_message(wire, sizeof(wire) - 1, &ok_length) == -1);
++    assert(ok_length == 4);
++    puts("PASS message framing: preserve complete prefix on short TCP read");
++}
++
++int main(void)
++{
++    test_hash();
++    test_bitfield();
++    test_requests();
++    test_message_boundary();
++    return 0;
++}

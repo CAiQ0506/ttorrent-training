@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ttorrent 实时下载</title>
+<style>
+:root{color-scheme:light;--paper:#fcf5e8;--surface:#fffaf0;--ink:#231c16;--muted:#635343;
+  --line:#e2cbb5;--accent:#9b3d29;--red:#b73e44;--blue:#abd9ed;--sand:#f2e3ce;font-family:"Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink)}
+main{width:min(1060px,calc(100% - 52px));margin:auto;padding:52px 0}
+header{border-bottom:1px solid var(--line);padding-bottom:24px}
+h1,h2{font-family:SimSun,"Songti SC",serif;margin:0}h1{font-size:clamp(37px,6vw,65px);line-height:1.15}
+p{margin:0}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;padding:22px 0;align-items:center}
+button{padding:10px 20px;border:1px solid var(--line);border-radius:5px;background:var(--surface);color:inherit;font:inherit;cursor:pointer}
+button.primary{background:var(--accent);color:white;border-color:var(--accent)}
+button.fault{color:#84261f;border-color:#bd786e}
+button[hidden]{display:none}
+button:disabled{opacity:.55;cursor:default}button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.board{border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden}
+.status{padding:17px 20px;background:var(--sand);display:flex;justify-content:space-between;gap:9px;align-items:center}
+#stage{font-family:SimSun,"Songti SC",serif;font-weight:700;font-size:22px}
+#summary{font-variant-numeric:tabular-nums;white-space:nowrap}
+#files{padding:4px 20px 10px}.file{padding:23px 0}.file+.file{border-top:1px solid var(--line)}
+.file-title{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.file-title b{font:700 20px Consolas,monospace}.file-title span{font-variant-numeric:tabular-nums;text-align:right;font-size:14px;color:var(--muted)}
+.bar{display:flex;background:var(--red);border-radius:5px;height:28px;margin-top:11px;overflow:hidden}
+.segment{flex-basis:0;min-width:0;background:var(--red);transition:background 260ms ease}
+.verified{background:var(--blue)}
+.key{display:flex;gap:22px;align-items:center;flex-wrap:wrap;margin:16px 1px;font-size:13px;color:var(--muted)}
+.key i{display:inline-block;width:13px;height:13px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.key .red{background:var(--red)}.key .blue{background:var(--blue);border:1px solid #5a8ba1}
+#failure{margin:13px 1px;color:#7f231e;font-size:14px}
+#recovery{border-top:1px solid var(--line);background:#f9e1bc;color:#622a0e;padding:13px 20px;
+  font-size:14px;line-height:1.55}
+#recovery[hidden]{display:none}
+@media(max-width:580px){main{width:calc(100% - 28px);padding:27px 0}.file-title b{font-size:18px}}
+@media(prefers-reduced-motion:reduce){.segment{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>ttorrent 实时下载</h1></header>
+  <div class="toolbar">
+    <button class="primary" type="button" id="start">开始下载</button>
+    <button class="fault" type="button" id="pause">异常暂停</button>
+    <button type="button" class="primary" id="resume" hidden>重新连接并继续</button>
+  </div>
+  <section class="board" aria-label="按文件显示已验证字节">
+    <div class="status"><span id="stage" role="status">正在连接本机演示服务</span><span id="summary"></span></div>
+    <div id="files"></div>
+    <p id="recovery" role="status" hidden></p>
+  </section>
+  <div class="key"><span><i class="red"></i>尚未校验写入</span><span><i class="blue"></i>已校验并写入</span></div>
+  <p id="failure" role="alert"></p>
+</main>
+<script>
+"use strict";
+const filesView=document.getElementById("files");
+const start=document.getElementById("start");
+const pause=document.getElementById("pause");
+const resume=document.getElementById("resume");
+const recovery=document.getElementById("recovery");
+const widgets=new Map();
+const units=new Intl.NumberFormat("zh-CN");
+let sending=false;
+let newestStatus=0;
+function build(file){
+  const row=document.createElement("div");
+  row.className="file";
+  const header=document.createElement("div");
+  header.className="file-title";
+  const name=document.createElement("b");
+  name.textContent=file.name;
+  const count=document.createElement("span");
+  header.append(name,count);
+  const bar=document.createElement("div");
+  bar.className="bar";
+  bar.setAttribute("role","progressbar");
+  bar.setAttribute("aria-label",file.name);
+  bar.setAttribute("aria-valuemin","0");
+  bar.setAttribute("aria-valuemax","100");
+  const parts=file.pieces.map(({bytes})=>{
+    const block=document.createElement("span");
+    block.className="segment";
+    block.style.flexGrow=bytes;
+    bar.append(block);
+    return block;
+  });
+  row.append(header,bar);
+  filesView.append(row);
+  return {bar,count,parts};
+}
+function show(data){
+  filesView.dataset.phase=data.phase;
+  document.getElementById("stage").textContent=data.stage;
+  document.getElementById("summary").textContent=data.verified+" / "+data.total+" 片";
+  document.getElementById("failure").textContent=data.error;
+  const active=["running","pausing","paused"].includes(data.phase);
+  start.disabled=sending||active;
+  pause.hidden=data.phase==="paused";
+  pause.disabled=sending||!data.can_pause;
+  resume.hidden=data.phase!=="paused";
+  resume.disabled=sending;
+  recovery.hidden=data.interruptions===0&&data.phase!=="pausing";
+  if(data.phase==="pausing"){
+    recovery.textContent="已模拟 Peer 断线。正在停止传输并核对已写入的片。";
+  }else if(data.phase==="paused"){
+    recovery.textContent="已重新核验并保留 "+data.checkpoint+" 片。剩余 "+(data.total-data.checkpoint)
+      +" 片等待重新下载。点击「重新连接并继续」恢复。";
+  }else if(data.interruptions){
+    recovery.textContent="已从 "+data.checkpoint+" 片的校验记录恢复。累计 Peer 握手 "+data.connections
+      +" 次，断线 "+data.interruptions+" 次。";
+  }
+  for(const file of data.files){
+    if(!widgets.has(file.name))widgets.set(file.name,build(file));
+    const {bar,count,parts}=widgets.get(file.name);
+    count.textContent=units.format(file.done)+" / "+units.format(file.bytes)+" B";
+    bar.setAttribute("aria-valuenow",(100*file.done/file.bytes).toFixed(1));
+    parts.forEach((part,index)=>part.classList.toggle("verified",file.pieces[index].verified));
+  }
+}
+async function status(){
+  const ticket=++newestStatus;
+  const response=await fetch("/api/status",{cache:"no-store"});
+  if(!response.ok)throw new Error("无法读取本机演示服务");
+  const data=await response.json();
+  if(ticket===newestStatus&&!sending)show(data);
+}
+async function poll(){
+  try{await status();}
+  catch(error){document.getElementById("failure").textContent=error.message;}
+  window.setTimeout(poll,160);
+}
+async function command(route){
+    newestStatus++;
+    sending=true;
+    start.disabled=true;
+    pause.disabled=true;
+    resume.disabled=true;
+    try{
+      const response=await fetch(route,{method:"POST"});
+      if(!response.ok&&response.status!==409)throw new Error("本机演示服务未能执行此操作");
+    }catch(error){document.getElementById("failure").textContent=error.message;}
+    finally{sending=false;}
+    await status().catch(error=>document.getElementById("failure").textContent=error.message);
+}
+start.addEventListener("click",()=>command("/api/start"));
+pause.addEventListener("click",()=>command("/api/pause"));
+resume.addEventListener("click",()=>command("/api/resume"));
+poll();
+</script>
+</body>
+</html>
