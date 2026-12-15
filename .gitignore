@@ -1,4 +1,7 @@
-/vendor/
+*.o
+/vendor/*/ttorrent
+/vendor/*/test_client
+/vendor/*/test_strategy
 __pycache__/
 *.pyc
 *.torrent
